@@ -12,6 +12,7 @@ const desktop2611066628 = require('./desktop-2611066628-profiles.json');
 const desktop26112312889 = require('./desktop-26112312889-profiles.json');
 const desktop2612015006 = require('./desktop-2612015006-profiles.json');
 const desktop2612092770 = require('./desktop-2612092770-profiles.json');
+const desktop2612094107 = require('./desktop-2612094107-profiles.json');
 const { profiles: projectProfiles, relativePath: projectPath } = require('./patch-project-archive-state.cjs');
 const modelExperienceKinds = new Set(['custom-models', 'fast-request', 'fast-ui', 'ultra', 'ultra-host']);
 
@@ -26,8 +27,24 @@ function replaceOnce(source, before, after) {
 // Later 26.1029 builds rename hashed bundles while keeping every anchor; each
 // variant pins the renamed file and its complete original hash.
 function layouts() {
-  return [manifest, desktop261103, desktop2611034239, desktop2611037773, desktop2611066628, desktop26112312889, desktop2612015006, desktop2612092770].flatMap(layout => [
-    { version: layout.version, files: layout.files, native: layout.native },
+  const desktop2612094107Profile = {
+    version: desktop2612094107.version,
+    scopes: ['model-experience'],
+    files: desktop2612092770.files.flatMap(profile => {
+      const edits = profile.edits.filter(edit => modelExperienceKinds.has(edit.kind));
+      return edits.length ? [{
+        ...profile,
+        ...desktop2612094107.files[profile.file],
+        edits,
+      }] : [];
+    }),
+    native: desktop2612092770.native.map(profile => ({
+      ...profile,
+      ...(desktop2612094107.native[profile.file] ?? {}),
+    })),
+  };
+  return [manifest, desktop261103, desktop2611034239, desktop2611037773, desktop2611066628, desktop26112312889, desktop2612015006, desktop2612092770, desktop2612094107Profile].flatMap(layout => [
+    { version: layout.version, files: layout.files, native: layout.native, ...(layout.scopes && {scopes: layout.scopes}) },
     ...(layout.variants ?? []).map(variant => {
       const swap = profile => variant.files[profile.file] ? { ...profile, ...variant.files[profile.file] } : profile;
       return { version: variant.version, files: layout.files.map(swap), native: layout.native.map(swap) };
@@ -118,6 +135,7 @@ function transform(source, profile, models, scope = 'desktop') {
 function planFiles(root, models, scope = 'desktop') {
   models = validateModels(models);
   const layout = resolveManifest(rel => fs.existsSync(path.join(root, rel)));
+  assert(!layout.scopes || layout.scopes.includes(scope), `Unsupported scope ${scope} for Desktop ${layout.version}`);
   const targets = new Map();
   for (const profile of layout.files) {
     if (!selectEdits(profile, scope).length) continue;

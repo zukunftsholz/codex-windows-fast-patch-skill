@@ -2745,6 +2745,50 @@ function Get-SplitProxyProfile {
   return @{ OutputHash = $patched; AlreadyPatched = $appHash -eq $patched }
 }
 
+function Assert-PinnedSplitDesktop4107 {
+  param([string]$AppRoot, [switch]$OptionsOnly)
+
+  $packageRoot = Split-Path -Parent $AppRoot
+  $manifestPath = Join-Path $packageRoot 'AppxManifest.xml'
+  if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { return $false }
+  [xml]$manifest = Get-Content -Raw -LiteralPath $manifestPath
+  $identity = $manifest.Package.Identity
+  if ([string]$identity.Version -cne '26.1209.4107.0') { return $false }
+  if ($identity.Name -cne 'OpenAI.Codex' -or $identity.ProcessorArchitecture -cne 'x64') {
+    Fail 'Unexpected package identity for Desktop 26.1209.4107.0'
+  }
+  if (-not $OnlyModelExperience -or $OnlyBundledMarketplaceCopy -or $AddLocalPluginMarketplace) {
+    Fail 'Desktop 26.1209.4107.0 supports -OnlyModelExperience only, without marketplace registration'
+  }
+  if ($OptionsOnly) { return $true }
+  $hostPath = Join-Path $AppRoot 'ChatGPT.exe'
+  $expected = [ordered]@{
+    'resources\app.asar' = 'C22A25CC172EBD1C7D88106EBA0E86ECB4F8FE9264BB64B9F3E2FDA741E3A9AE'
+    'resources\webview.asar' = 'A0B78111FB6FFDC3F998A984F60BF9CBD2556241514114AF857D818872D86C60'
+    'ChatGPT.exe' = '80D77AAD11E0FC5B7C1BD8E5C076B2E41453499B704B1D62FFE9CAC7177ADA00'
+  }
+
+  foreach ($relativePath in $expected.Keys) {
+    $path = Join-Path $AppRoot $relativePath
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { Fail "Pinned Desktop asset is missing: $relativePath" }
+    $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash
+    if ($actual -cne $expected[$relativePath]) { Fail "Pinned Desktop asset hash mismatch: $relativePath" }
+  }
+
+  $scan = Get-AsarIntegrityRecords -ExePath $hostPath -AppRoot $AppRoot
+  $records = @($scan.Records | Sort-Object RelativePath)
+  if ($records.Count -ne 2 -or
+      @($records.RelativePath) -cnotcontains 'resources\app.asar' -or
+      @($records.RelativePath) -cnotcontains 'resources\webview.asar') { Fail 'Expected two pinned Desktop ASAR integrity records' }
+  foreach ($record in $records) {
+    if ($record.Algorithm -cne 'SHA256' -or $record.Value -cne (Get-AsarHeaderSha256 $record.AsarPath)) {
+      Fail "Pinned Desktop integrity mismatch: $($record.RelativePath)"
+    }
+  }
+  Write-Log 'Pinned split Desktop package verified: version=26.1209.4107.0 assets=3 integrityRecords=2'
+  return $true
+}
+
 function Invoke-PatchAppAsar {
   param(
     [string]$WorkAppPath,
@@ -2758,6 +2802,7 @@ function Invoke-PatchAppAsar {
   # past MAX_PATH before the Node patcher had a chance to read it.
   $extractDir = Join-Path $WorkDir 'asar'
   $newAsarPath = Join-Path $WorkDir 'app.asar'
+  $pinned4107 = Assert-PinnedSplitDesktop4107 -AppRoot $WorkAppPath
   $rgPath = Join-Path $WorkAppPath 'resources\rg.exe'
   if (-not (Test-Path -LiteralPath $rgPath)) {
     $rgPath = Join-Path $SourceAppPath 'resources\rg.exe'
@@ -2779,7 +2824,7 @@ function Invoke-PatchAppAsar {
   } elseif (Test-Path -LiteralPath $webviewAsarPath -PathType Leaf) {
     $splitExtract = Invoke-NodePatcher $nodePath (Join-Path $PSScriptRoot 'split-desktop-asar.cjs') @('extract', $webviewAsarPath, $extractDir)
     Write-Log "Split webview ASAR extraction: $splitExtract"
-    $splitModelAsset = @('400187.de32c73eb7.js', '400187.2ef54b8a93.js', '710843.f4148803f3.js', '448563.6989a96064.js') |
+    $splitModelAsset = @('400187.de32c73eb7.js', '400187.2ef54b8a93.js', '710843.f4148803f3.js', '448563.6989a96064.js', '448563.33b4b6548c.js') |
       Where-Object { Test-Path -LiteralPath (Join-Path $extractDir ('webview\assets\async\' + $_)) -PathType Leaf }
     if (@($splitModelAsset).Count -ne 1) {
       Fail 'Unsupported split webview ASAR layout'
@@ -2787,6 +2832,10 @@ function Invoke-PatchAppAsar {
     if ($OnlyComputerUseSurface -or $OnlyNodeReplProxyEnv -or $OnlyComputerUseSurfaceAndProxyEnv) {
       Fail 'This targeted mode is not validated for split webview ASAR; use the complete pinned desktop mode'
     }
+  }
+  if (-not $pinned4107 -and
+      (Test-Path -LiteralPath (Join-Path $extractDir 'webview\assets\async\448563.33b4b6548c.js') -PathType Leaf)) {
+    Fail 'Desktop 26.1209.4107.0 asset requires the exact pinned package'
   }
   $patchers = Write-PatcherFiles $WorkDir
 
@@ -2894,7 +2943,7 @@ function Invoke-PatchAppAsar {
     return $true
   }
 
-  $modernModelAsset = @('24191.589dcc9878.js', '24191.dc3ed2d869.js', '182735.e33af7cdca.js', '182735.bb2cb0d2af.js', '182735.7f13786b92.js', '739301.37a39f26d6.js', '400187.de32c73eb7.js', '400187.2ef54b8a93.js', '710843.f4148803f3.js', '448563.6989a96064.js') |
+  $modernModelAsset = @('24191.589dcc9878.js', '24191.dc3ed2d869.js', '182735.e33af7cdca.js', '182735.bb2cb0d2af.js', '182735.7f13786b92.js', '739301.37a39f26d6.js', '400187.de32c73eb7.js', '400187.2ef54b8a93.js', '710843.f4148803f3.js', '448563.6989a96064.js', '448563.33b4b6548c.js') |
     ForEach-Object { Join-Path $extractDir "webview\assets\async\$_" } |
     Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
   if (($OnlyModelExperience -or $OnlyBundledMarketplaceCopy) -and $modernModelAsset) {
@@ -3936,9 +3985,10 @@ function Cleanup-WindowsSdk {
 }
 
 Assert-ComputerUseSurfaceOptions
-$OutputRoot = Resolve-OutputRoot -Candidate $OutputRoot -WasExplicit $OutputRootWasExplicit
 $sourceApp = Find-CodexAppPath
 $sourcePackageRoot = Get-PackageRoot $sourceApp
+Assert-PinnedSplitDesktop4107 -AppRoot $sourceApp -OptionsOnly | Out-Null
+$OutputRoot = Resolve-OutputRoot -Candidate $OutputRoot -WasExplicit $OutputRootWasExplicit
 $packageShortId = Get-PackageShortId $sourcePackageRoot
 $workRoot = Join-Path $OutputRoot $packageShortId
 $workPackageRoot = Join-Path $workRoot 'package'

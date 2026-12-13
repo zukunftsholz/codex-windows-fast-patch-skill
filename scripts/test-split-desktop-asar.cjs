@@ -5,8 +5,9 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const {readHeader} = require('./repack-project-archive-asar.cjs');
 const {extractWebview, repackDesktop} = require('./split-desktop-asar.cjs');
-const [resources, patched, output] = process.argv.slice(2);
+const [resources, patched, output, projectScope] = process.argv.slice(2);
 assert(resources && patched && output && !fs.existsSync(output));
+assert(projectScope === undefined || projectScope === '--no-project-profile');
 fs.mkdirSync(output);
 let checks=0, changed=0, unchanged=0, unpacked=0;
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
@@ -43,7 +44,8 @@ try {
   // A project-only invocation must reject unrelated full-desktop edits before
   // replacing either previously generated archive.
   const snapshot = ['app.asar','webview.asar'].map(name => fs.readFileSync(path.join(output,name)));
-  assert.throws(()=>repackDesktop(path.join(resources,'app.asar'),patched,path.join(output,'app.asar'),true),/Project-only/);checks++;
+  const rejection = projectScope === '--no-project-profile' ? /Expected one complete project\/archive layout/ : /Project-only/;
+  assert.throws(()=>repackDesktop(path.join(resources,'app.asar'),patched,path.join(output,'app.asar'),true),rejection);checks++;
   for (const [index,name] of ['app.asar','webview.asar'].entries()) {
     assert(fs.readFileSync(path.join(output,name)).equals(snapshot[index]));checks++;
   }
